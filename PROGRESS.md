@@ -26,8 +26,13 @@ are unbacked until reproduced by this repo. See `../NEXT-SESSION.md`.
 - Execution/paper-trading module: SKIPPED for now (research is the substance).
 
 ## Phase log
-- [ ] Phase 0 — scaffold, uv env (py3.12), git init, repo structure
-- [ ] Phase 1 — data loader + universe + cointegration, proven on known pairs
+- [x] Phase 0 — scaffold, uv env (py3.12), git init, repo structure ✓ 2026-07-18
+- [~] Phase 1 — data loader + universe + cointegration, proven on known pairs
+      - [x] cointegration.py (Engle-Granger, proper MacKinnon crit values, OU half-life,
+            order-dependence + no-lookahead documented) + 7 pinned tests green, ruff clean
+      - [ ] universe.py (point-in-time S&P 500 via fja05680/sp500 + survivorship fallback)
+      - [ ] data.py (yfinance loader, pinned snapshot + SHA)
+      - [ ] prove end-to-end on 2-3 known real pairs (e.g. KO/PEP, XOM/CVX)
 - [ ] Phase 2 — signals + costs + single-pair backtest (clean equity curve)
 - [ ] Phase 3 — portfolio of pairs + metrics + tearsheet
 - [ ] Phase 4 — walk-forward optimisation (252-day, 500+ combos)
