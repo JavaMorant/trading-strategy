@@ -28,8 +28,17 @@ are unbacked until reproduced by this repo. See `../NEXT-SESSION.md`.
 ## Phase log
 - [x] Phase 0 — scaffold, uv env (py3.12), git init, repo structure ✓ 2026-07-18
 - [~] Phase 1 — data loader + universe + cointegration, proven on known pairs
-      - [x] cointegration.py (Engle-Granger, proper MacKinnon crit values, OU half-life,
-            order-dependence + no-lookahead documented) + 7 pinned tests green, ruff clean
+      - [x] cointegration.py — Engle-Granger (proper MacKinnon N=2 crit values), OLS hedge
+            ratio, OU half-life, I(1) precondition check, both-directions helper.
+            REVIEWED (quant-analyst adversarial pass) + all 10 findings applied:
+              · added the real no-lookahead test the docstring promised
+              · added is_i1() precondition (both legs must be I(1)) + surfaced on result
+              · fixed half-life formula/test mismatch (-ln2/b, matching expected & docstring)
+              · documented small-sample short-bias in half-life
+              · multi-seed rejection-RATE test (was a lucky single seed)
+              · cross-check ADF now regression="n" (isolates the crit-value effect)
+              · replaced vacuous assert; degenerate-x guard; both-directions helper
+            11 pinned tests green, ruff clean.
       - [ ] universe.py (point-in-time S&P 500 via fja05680/sp500 + survivorship fallback)
       - [ ] data.py (yfinance loader, pinned snapshot + SHA)
       - [ ] prove end-to-end on 2-3 known real pairs (e.g. KO/PEP, XOM/CVX)
