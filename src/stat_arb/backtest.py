@@ -205,12 +205,21 @@ def backtest_pair(
     size: float | pd.Series = 1.0,
     lag: int = 1,
     final_liquidation: bool = True,
+    trade_from: pd.Timestamp | None = None,
 ) -> PairBacktest:
     """Daily mark-to-market of one pair, gross and net. See the module docstring for the maths.
 
     `prices` is a wide panel of RAW (adjusted-close) prices; logs are taken internally for the
     hedge ratio, and P&L uses simple returns. `y` is the dependent leg — the direction matters
     and should come from `cointegration.analyze_both_directions`, not from alphabetical order.
+
+    `trade_from` holds NOTHING before that date, while still running the estimators over the
+    earlier bars. It exists for the walk-forward, where each block is handed a slice whose first
+    bars are formation/warm-up: those bars must feed the rolling hedge, the volatility estimate
+    and the Kelly window, but a position opened in them and carried into the block would be a
+    position taken on a pair that was not selected until the end of that formation window —
+    selection lookahead, even though every estimator is trailing-only. The mask lands on the
+    HELD exposure, so the block's opening trade pays full entry cost on its first live bar.
     """
     params = params or SignalParams()
     costs = costs or CostModel()
@@ -236,6 +245,8 @@ def backtest_pair(
 
     # Decided at the close of t, held over bar t+lag.
     held = decided.shift(lag).fillna(0.0)
+    if trade_from is not None:
+        held.loc[held.index < pd.Timestamp(trade_from)] = 0.0
     rets = px.pct_change().fillna(0.0)
     pnl_gross = (held * rets).sum(axis=1)
 
@@ -296,11 +307,20 @@ def kelly_sized_pair(
     and the only honest source for those is the strategy itself — measured before it is levered.
     Net (not gross) returns feed the estimate: the edge that matters is the one after costs.
     Sizing scales P&L and costs identically, so the unit-size series is a valid unit of account.
+
+    `trade_from` is deliberately dropped from the MEASUREMENT pass: pass 1 exists to produce the
+    return history Kelly sizes off, and a pass 1 that holds nothing before the block opens has
+    no history to offer, so every size would come out zero and the strategy would never trade.
+    Pass 2 keeps the mask. The consequence to state rather than bury: the size applied on the
+    block's first live bar is estimated from the formation period of a pair that was selected
+    using that same period. The signal is unaffected (it is trailing-only); this is a
+    second-order effect on position SIZE, and it is the standard formation/trading split.
     """
     kelly = kelly or KellyParams()
     if "size" in kwargs:
         raise TypeError("kelly_sized_pair computes `size` itself — pass KellyParams instead")
-    unit = backtest_pair(prices, y, x, size=1.0, **kwargs)
+    measurement = {k: v for k, v in kwargs.items() if k != "trade_from"}
+    unit = backtest_pair(prices, y, x, size=1.0, **measurement)
     size = rolling_fractional_kelly(unit.net_returns, kelly)
     return backtest_pair(prices, y, x, size=size, **kwargs)
 
