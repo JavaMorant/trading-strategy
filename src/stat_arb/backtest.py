@@ -150,6 +150,7 @@ def _trade_ledger(
     cost: pd.Series,
     z_held: pd.Series,
     event_held: pd.Series,
+    target_held: pd.Series,
 ) -> pd.DataFrame:
     """One row per completed run of a constant non-zero position.
 
@@ -157,6 +158,14 @@ def _trade_ledger(
     the exit turnover lands on the first flat bar. That never double-counts: the state machine
     always flattens for at least one decision bar between trades (there is no direct -1 -> +1
     flip), so the closing bar belongs to exactly one trade.
+
+    `exit_event` is the signal event on the closing bar — except when there ISN'T one. A
+    position also ends when its SIZE goes to zero while the signal still wants it on
+    (`rolling_fractional_kelly` floors a negative trailing edge at 0.0), and that exit is
+    invisible to the state machine, which recorded a quiet bar. Those rows are labelled
+    `size_floor` rather than left blank: on the shipped config they are ~40% of the ledger, so a
+    blank there turns "every trade can say why it ended" into a claim about 60% of them, and it
+    silently attributes a sizing decision to the signal in every hold-time statistic.
     """
     pos = held.to_numpy()
     n = pos.size
@@ -175,6 +184,13 @@ def _trade_ledger(
         close_bar = min(end + 1, n - 1)
         gross = float(pnl_gross.iloc[start : end + 1].sum())
         trade_cost = float(cost.iloc[start : close_bar + 1].sum())
+        if end + 1 >= n:
+            exit_event = "end_of_sample"
+        else:
+            exit_event = str(event_held.iloc[end + 1])
+            if not exit_event and target_held.iloc[end + 1] != 0:
+                # The signal still wanted this position; only the size went to zero.
+                exit_event = "size_floor"
         rows.append(
             {
                 "pair": label,
@@ -184,7 +200,7 @@ def _trade_ledger(
                 "bars_held": end - start + 1,
                 "entry_z": float(z_held.iloc[start]),
                 "exit_z": float(z_held.iloc[end + 1]) if end + 1 < n else float("nan"),
-                "exit_event": str(event_held.iloc[end + 1]) if end + 1 < n else "end_of_sample",
+                "exit_event": exit_event,
                 "gross_return": gross,
                 "cost": trade_cost,
                 "net_return": gross - trade_cost,
@@ -218,8 +234,14 @@ def backtest_pair(
     bars are formation/warm-up: those bars must feed the rolling hedge, the volatility estimate
     and the Kelly window, but a position opened in them and carried into the block would be a
     position taken on a pair that was not selected until the end of that formation window —
-    selection lookahead, even though every estimator is trailing-only. The mask lands on the
-    HELD exposure, so the block's opening trade pays full entry cost on its first live bar.
+    selection lookahead, even though every estimator is trailing-only.
+
+    The mask lands on the DECIDED exposure, which is one bar earlier than the obvious place and
+    is the difference between the invariant holding and merely being asserted. Masking the HELD
+    exposure leaves the bar at `trade_from` holding `decided[t0 - 1]` — decided on the last
+    formation bar, before the pair was selected. On the shipped panel that silently opened 4 of
+    20 blocks already in a position. Masking `decided` means the block's first live position is
+    decided on its first live bar, held on the second, and pays full entry cost there.
     """
     params = params or SignalParams()
     costs = costs or CostModel()
@@ -243,10 +265,20 @@ def backtest_pair(
         {y: sig["target"] * size_vec * w_y, x: sig["target"] * size_vec * w_x}
     ).fillna(0.0)
 
+    # The UNSIZED decision, carried alongside the sized one so the ledger can tell "the signal
+    # closed this" apart from "Kelly sized it to zero while the signal was still on".
+    decided_target = sig["target"].astype(float).fillna(0.0)
+
+    # The mask lands on the DECIDED exposure, not on the held one. Masking `held` would leave
+    # the bar AT `trade_from` holding `decided[t0 - 1]` — the position decided on the last bar
+    # of the formation window, i.e. the exact selection lookahead `trade_from` exists to stop.
+    if trade_from is not None:
+        cutoff = pd.Timestamp(trade_from)
+        decided.loc[decided.index < cutoff] = 0.0
+        decided_target.loc[decided_target.index < cutoff] = 0.0
+
     # Decided at the close of t, held over bar t+lag.
     held = decided.shift(lag).fillna(0.0)
-    if trade_from is not None:
-        held.loc[held.index < pd.Timestamp(trade_from)] = 0.0
     rets = px.pct_change().fillna(0.0)
     pnl_gross = (held * rets).sum(axis=1)
 
@@ -274,6 +306,7 @@ def backtest_pair(
         cost,
         sig["z"].shift(lag),
         sig["event"].shift(lag).fillna(""),
+        decided_target.shift(lag).fillna(0.0),
     )
     return PairBacktest(
         y_name=y,

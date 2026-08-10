@@ -142,8 +142,11 @@ def generate_targets(z: pd.Series, params: SignalParams) -> pd.DataFrame:
         (+1 = long the spread = long y, short beta*x). This is not yet a tradeable position;
         pass it through `positions_from_targets` to apply the execution lag.
       * `event`  — what happened at that bar: "entry", "exit", "stop", "time_stop",
-        "flat_no_signal", or "" for a quiet bar. Carried into the trade ledger so every trade
-        can say why it ended.
+        "flat_no_signal", or "" for a quiet bar. Carried into the trade ledger, but note it
+        explains only the exits this state machine causes: a position can also end because its
+        SIZE went to zero (Kelly floors a negative trailing edge) on a bar the signal thought
+        was quiet. `backtest.py` labels those `size_floor` — the ledger, not this column, is
+        where "every trade can say why it ended" is made true.
 
     Rules, in priority order while in a position:
       1. |z| >= z_stop        -> hard stop. The spread is diverging, not reverting.

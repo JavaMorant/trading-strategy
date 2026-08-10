@@ -200,15 +200,28 @@ def test_future_prices_cannot_change_any_earlier_block(prices):
 
 def test_every_block_opens_flat(prices):
     """A position carried in from the formation window is a position taken on a pair that had not
-    been selected yet — selection lookahead, even though every estimator is trailing-only. The
-    first bar of every block must therefore show entry turnover or no position at all, never a
-    free inherited mark."""
+    been selected yet — selection lookahead, even though every estimator is trailing-only.
+
+    **This test is a weak one and the docstring says so rather than letting it look strong.** It
+    passed for the whole life of the shipped run while 4 of the 20 real blocks opened holding an
+    inherited position: `trade_from` masked the HELD exposure, so the bar at `trade_from` kept
+    `decided[t0 - 1]`. The 6-ticker fixture simply never lands a decision on a block boundary,
+    so there was nothing here to catch. The sharp version constructs the case at the engine
+    level — `test_backtest.py::test_trade_from_cannot_inherit_a_position_decided_before_the_
+    block_opened`. This one now checks TURNOVER as well as P&L, since an inherited mark shows up
+    as entry turnover on the opening bar even when that bar's return happens to be zero.
+    """
     res = walk_forward(prices, CONFIG, start_pos=START, n_steps=N_STEPS, spec=SPEC)
     for step in res.steps:
         first_bar_return = float(res.gross_returns.loc[step.test_start])
+        first_bar_turnover = float(res.turnover.loc[step.test_start])
         assert first_bar_return == 0.0, (
             f"block {step.step} earned {first_bar_return} on its opening bar, so it was already "
             "holding something when it opened"
+        )
+        assert first_bar_turnover == 0.0, (
+            f"block {step.step} traded {first_bar_turnover} on its opening bar; the first live "
+            "position is decided on that bar and held (and paid for) on the next one"
         )
 
 

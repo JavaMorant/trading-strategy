@@ -207,9 +207,66 @@ def test_trade_ledger_reconciles_with_the_return_series(prices):
     assert res.trades["net_return"].sum() == pytest.approx(res.net_returns.sum(), abs=1e-12)
     assert (res.trades["bars_held"] > 0).all()
     assert set(res.trades["direction"]) <= {-1, 1}
-    assert set(res.trades["exit_event"]) <= {"exit", "stop", "time_stop", "flat_no_signal", "end_of_sample"}
+    assert set(res.trades["exit_event"]) <= {
+        "exit", "stop", "time_stop", "flat_no_signal", "size_floor", "end_of_sample"
+    }
+    assert "" not in set(res.trades["exit_event"]), "every closed trade must say why it ended"
     # Entry z must be beyond the entry threshold, by construction of the state machine.
     assert (res.trades["entry_z"].abs() >= 2.0).all()
+
+
+def test_trade_from_cannot_inherit_a_position_decided_before_the_block_opened(prices):
+    """The no-selection-lookahead invariant, tested at the bar where it actually breaks.
+
+    `trade_from` must mask the DECIDED exposure, not the held one. Masking `held` leaves the bar
+    AT `trade_from` holding `decided[t0 - 1]` — a position decided on the last bar of the
+    formation window, before the pair had been selected. That off-by-one shipped: 4 of the 20
+    blocks in the real run opened already in a position, while `test_walkforward.py`'s
+    block-opens-flat test passed, because the 6-ticker fixture never lands a decision on a block
+    boundary. So the case is CONSTRUCTED here rather than waited for.
+    """
+    base = _run(prices)
+    decided = base.signals["target"]
+    # Bars whose PREVIOUS bar already decided a position — exactly the case that must be masked.
+    prior = decided.shift(1).fillna(0)
+    candidates = decided.index[(prior != 0) & (decided.index > decided.index[300])]
+    assert len(candidates) > 0, "fixture must contain the case or this test proves nothing"
+    open_bar = candidates[0]
+
+    # Non-vacuous: without the mask, this bar really is holding something inherited.
+    assert float(base.exposure.loc[open_bar].abs().sum()) > 0
+
+    res = _run(prices, trade_from=open_bar)
+    assert float(res.exposure.loc[open_bar].abs().sum()) == 0.0, "block opened already in a trade"
+    assert float(res.gross_returns.loc[open_bar]) == 0.0
+    assert float(res.turnover.loc[open_bar]) == 0.0, "an inherited mark shows up as entry turnover"
+    assert (res.exposure.loc[:open_bar] == 0.0).to_numpy().all()
+    # ...and the mask switches off the past, not the whole book.
+    assert float(res.exposure.abs().to_numpy().sum()) > 0.0
+
+
+def test_a_position_closed_by_the_kelly_size_floor_says_so_in_the_ledger(prices):
+    """41% of the shipped run's trades ended because `rolling_fractional_kelly` returned 0.0 —
+    a negative trailing edge floored at zero — while the signal still wanted the position on.
+    The state machine recorded a quiet bar, so those rows carried `exit_event == ''`, which is
+    documented as meaning "nothing happened". A blank there is not a missing label: it silently
+    attributes a SIZING decision to the signal in every hold-time and hit-rate statistic.
+    """
+    res = kelly_sized_pair(prices, *PAIR, kelly=KellyParams(), window=252)
+    events = res.trades["exit_event"].value_counts().to_dict()
+    assert "" not in events, f"a trade ended for no recorded reason: {events}"
+    assert events.get("size_floor", 0) > 0, "fixture must exercise the size floor"
+
+    # Every size_floor row must be a real one: signal still on, size gone to zero.
+    sized = res.signals["target"].shift(1).fillna(0)
+    for _, trade in res.trades[res.trades["exit_event"] == "size_floor"].iterrows():
+        close_bar = res.exposure.index[res.exposure.index.get_loc(trade["exit_date"]) + 1]
+        assert sized.loc[close_bar] != 0, "signal was flat, so this was not the size floor"
+        assert float(res.exposure.loc[close_bar].abs().sum()) == 0.0
+
+    # At unit size the floor cannot fire, so the label must never appear there.
+    unit = _run(prices)
+    assert "size_floor" not in set(unit.trades["exit_event"])
 
 
 def test_a_pair_that_never_signals_produces_a_flat_empty_book(prices):
