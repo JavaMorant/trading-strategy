@@ -10,9 +10,15 @@ For every unit of notional that changes hands, on either leg, in either directio
 
     cost = notional_traded * (commission_bps + half_spread_bps) / 10_000
 
-A pair trade therefore pays this FOUR times over its life — two legs in, two legs out — so at
-the 2.5 bps default a full round trip costs ~10 bps of gross notional. That is the number to
-have ready, and it is why a signal whose average trade makes 15 bps is not a strategy.
+A pair trade pays this on four separate fills — two legs in, two legs out — but the fills are
+NOT four units of notional. The engine sizes the legs so that `|w_y| + |w_x| = 1` per unit of
+capital (`backtest.py`), so entering consumes exactly 1 unit of gross turnover and exiting
+consumes 1 more: at the 2.5 bps default a full round trip costs **~5 bps of gross notional**.
+That is the number to have ready. (It is 10 bps only if "notional" means one leg, so that gross
+is 2 units — which is not how gross is defined anywhere else in this repo. Quoting 10 against
+this engine's gross overstates the modelled conservatism by 2x, and an interviewer who does the
+turnover arithmetic will find it.) It is still why a signal whose average trade makes 5 bps is
+not a strategy.
 
 ## Assumptions, stated in the direction they bias the result
 
@@ -76,11 +82,16 @@ class CostModel:
 
     @property
     def pair_round_trip_bps(self) -> float:
-        """In and out of BOTH legs — the cost of one complete pair trade, per unit of gross
-        notional. This is the number an interviewer is asking for when they ask "what are your
-        costs?"; the per-side figure alone sounds four times cheaper than the strategy pays.
+        """In and out of BOTH legs — one complete pair trade, PER UNIT OF GROSS NOTIONAL.
+
+        This is the number an interviewer is asking for when they ask "what are your costs?",
+        and it is 2x the per-side figure, not 4x. Four fills happen, but the engine normalises
+        the legs to `|w_y| + |w_x| = 1`, so the two entry fills together move 1 unit of gross
+        and the two exit fills move 1 more — 2 units of turnover, charged at `per_side_bps`
+        each. Pinned against the engine's own turnover in `test_costs.py`, because deriving it
+        from the fill COUNT instead of from the notional is exactly how this doubles.
         """
-        return 4.0 * self.per_side_bps
+        return 2.0 * self.per_side_bps
 
     def on_turnover(self, turnover: pd.Series | float) -> pd.Series | float:
         """Cost, as a fraction of capital, for `turnover` units of notional traded.

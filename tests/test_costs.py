@@ -18,8 +18,37 @@ def test_default_costs_are_the_documented_numbers():
     assert (c.commission_bps, c.half_spread_bps) == (0.5, 2.0)
     assert c.per_side_bps == 2.5  # one leg, one direction
     assert c.round_trip_bps == 5.0  # one leg, in and out
-    # THE number: two legs, in and out. 10 bps of gross notional per completed pair trade.
-    assert c.pair_round_trip_bps == 10.0
+    # THE number: two legs, in and out, per unit of GROSS notional. 2x per-side, not 4x — the
+    # engine normalises the legs to |w_y| + |w_x| = 1, so the two entry fills move 1 unit of
+    # gross between them and the two exit fills move 1 more. See the test below.
+    assert c.pair_round_trip_bps == 5.0
+
+
+def test_pair_round_trip_matches_what_the_engine_actually_charges(prices):
+    """The headline cost number, reconciled against the engine rather than against a fill count.
+
+    "Four fills, so four times the per-side cost" is the plausible-sounding version and it is
+    wrong by 2x: `backtest.py` sizes the legs so |w_y| + |w_x| = 1, so entering a pair consumes
+    ONE unit of gross turnover and exiting consumes one more. Two units at `per_side_bps` is the
+    bill, and this test measures it on real prices so the docstring cannot drift away from it.
+    """
+    from stat_arb.backtest import backtest_pair
+
+    res = backtest_pair(prices, "CVX", "XOM", window=252)
+    trade = res.trades.iloc[0]
+    i0 = res.turnover.index.get_loc(trade["entry_date"])
+    i1 = res.turnover.index.get_loc(trade["exit_date"])
+
+    assert float(res.exposure.iloc[i0].abs().sum()) == pytest.approx(1.0), "unit size = 1x gross"
+    # Entry and exit each move one unit of gross; the small excess is beta drifting mid-trade.
+    round_trip_turnover = float(res.turnover.iloc[i0 : i1 + 2].sum())
+    assert round_trip_turnover == pytest.approx(2.0, abs=0.15)
+
+    model = CostModel()
+    charged_bps = round_trip_turnover * model.per_side_bps
+    assert charged_bps == pytest.approx(model.pair_round_trip_bps, abs=0.4)
+    assert model.pair_round_trip_bps == 5.0
+    assert charged_bps < 8.0, "if this ever approaches 10 bps the quoted figure is the 4x error"
 
 
 def test_cost_is_linear_in_turnover_and_charged_per_unit_traded():
