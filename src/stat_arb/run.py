@@ -10,7 +10,7 @@ same snapshot produce identical files.
 ## The protocol, which is the point
 
     | -------- dev (70%) -------- | ---- holdout (30%) ---- |
-      all 36 configurations run     the winner runs ONCE
+      all 36 configurations run     the winner runs there
 
   1. Split the evaluated window into consecutive 63-bar blocks; the first 70% of blocks are
      dev, the last 30% are holdout. The split is by position, decided before anything ran.
@@ -19,17 +19,21 @@ same snapshot produce identical files.
      what makes them "in-sample" is that the configuration was chosen by looking at them.
   3. Pick the single best configuration by DEV NET Sharpe. Freeze it. Net, not gross: a
      configuration that trades three times as often has to pay for it before it can win.
-  4. Run that frozen configuration over the holdout blocks, once. **The headline number is the
-     holdout number.** There is no second look, no re-tuning, and no "well, if we'd used".
+  4. Run that frozen configuration over the holdout blocks. **The headline number is the holdout
+     number**, and there is no re-tuning after it. What this run is NOT is a single-look holdout:
+     the grid was corrected after a first full dev+holdout pass, and the engine after a second,
+     so the reported figure is a REPEATED look. Every look is tabulated in `PROTOCOL_NOTE` below
+     and the label travels with the number everywhere it appears, because "run once" and "run
+     three times" cannot both be printed on the same page.
   5. Deflate the dev winner for the 36 tries it took to find it (`metrics.deflated_sharpe_ratio`)
      at both the raw grid size and the clustered effective count. The holdout gets a plain PSR:
      one configuration, one run, N = 1 — deflating it for the dev trials would charge the same
      penalty twice.
 
 The one thing this protocol cannot fix, and it is stated in the report rather than left for an
-interviewer to find: the holdout was run once **by this script**, but the universe was chosen in
-2026 from names that survived to 2026 (`universe.py`). That selection sits above the whole
-protocol and biases every window in it optimistically.
+interviewer to find: the holdout is run once **per invocation of this script**, but the universe
+was chosen in 2026 from names that survived to 2026 (`universe.py`). That selection sits above
+the whole protocol and biases every window in it optimistically.
 """
 
 from __future__ import annotations
@@ -44,6 +48,7 @@ matplotlib.use("Agg")  # no display in CI, and no interactive backend to depend 
 import matplotlib.pyplot as plt  # noqa: E402
 import pandas as pd  # noqa: E402
 
+from stat_arb.costs import CostModel  # noqa: E402
 from stat_arb.data import DATA_DIR, load_prices, read_manifest  # noqa: E402
 from stat_arb.metrics import (  # noqa: E402
     DeflatedSharpeResult,
@@ -67,9 +72,25 @@ from stat_arb.walkforward import (  # noqa: E402
 
 RESULTS_DIR = Path(__file__).resolve().parents[2] / "results"
 
-# The evaluated window opens here. Everything before it is burn-in: the earliest configuration
-# needs 252 formation bars plus 126 warm-up bars, and starting the evaluation at the first bar
-# the data allows would mean the first block was formed on a partial window.
+# The cost assumption the whole run is charged at. Quoted in the report from this object rather
+# than typed into the markdown, so the reported figure cannot drift from the one being charged.
+COSTS = CostModel()
+
+# The evaluated window opens here, and this is a CHOICE, not a constraint — the previous comment
+# claimed the burn-in forced it, and that claim does not survive checking. Burn-in is
+# warmup 126 + formation 252 = 378 bars, which is position 378 = 2020-07-02; every f252
+# configuration would have a complete, non-partial formation window from there. Position 629 is
+# what is used instead, so 251 bars — 4 extra 63-bar blocks, ~20% more evaluation data — are
+# discarded.
+#
+# The real reason, stated as an argument rather than as a fact about the data: the excluded
+# window (2020-07 -> 2021-07) is the post-COVID snap-back, the single most mean-reversion-
+# friendly stretch in the sample. Including it would most likely FLATTER the strategy, so
+# starting later is conservative — but it is conservative by judgement, and judgement is a
+# researcher degree of freedom. Like DEV_FRACTION, test_window, warmup, max_pairs, alpha,
+# max_half_life, z_stop, the Kelly fraction/cap and vol_window, it sits OUTSIDE the N = 36 the
+# deflated Sharpe is computed on. `WalkForwardSpec` is explicit that those are choices, not
+# laws; this one gets the same treatment rather than a false justification.
 EVAL_START = "2021-07-01"
 DEV_FRACTION = 0.70
 
@@ -128,6 +149,7 @@ def run_grid(
             n_steps=split.dev_steps,
             spec=spec,
             scanner=scanner,
+            costs=COSTS,
         )
     return out
 
@@ -145,33 +167,52 @@ def _summary_rows(name: str, s: PerformanceSummary) -> str:
     )
 
 
-# A HISTORICAL RECORD, not a computed value — which is exactly why it is a literal here and is
-# never recalculated. The holdout has been evaluated twice, and a results document that did not
-# say so would be the same category of omission as an undeclared trial count.
-PROTOCOL_NOTE = """## Protocol note — the holdout has been run twice, and here is the first run
+# PRIOR RUNS ARE A HISTORICAL RECORD, never recalculated — which is why they are literals. The
+# holdout window has now been evaluated three times, and a results document that did not say so
+# would be the same category of omission as an undeclared trial count. Rows stay here
+# permanently; a future run appends a row, it does not replace one.
+#
+# The current run's row is filled in at render time via the RUN3_ROW sentinel — `str.format` is
+# not usable here because the prose contains literal `{0.25, 0.5, 1.0}` braces.
+RUN3_ROW = "<<RUN3_ROW>>"
 
-A single-look holdout is the claim this report rests on, so the one place it was broken is
-recorded here rather than quietly dropped.
+PROTOCOL_NOTE = """## Protocol note — the holdout is NOT a single-look number, and here is every look
 
-The first committed grid used `z_exit` in {0.0, 0.5, 1.0}. The exit rule is the band
-`|z| <= z_exit`, so the `z_exit = 0.0` arm fires only when the z-score is exactly zero — never,
-on float data. Those twelve configurations therefore had **no take-profit and no re-arming after
-a stop**, and one of them (`e1.5/x0/f252/hl`) won the dev selection with **zero of its 155 trades
-exiting at the mean**. That is a degenerate parameter, not a strategy, and it was found by
-counting exit reasons on the DEV ledger — not by looking at the holdout.
-
-The first run's holdout, reported so it cannot be said it was buried:
+A single-look holdout is the claim a report like this normally rests on. This one cannot make
+that claim, so the full history is recorded here rather than quietly dropped.
 
 | | Frozen config | Dev Sharpe | Holdout Sharpe | Holdout t | Holdout PSR | DSR (raw N=36) |
 |---|---|---:|---:|---:|---:|---:|
 | Run 1 — grid with the degenerate `z_exit=0.0` arm | `e1.5/x0/f252/hl` | 0.859 | 1.216 ± 0.818 | 1.49 | 0.933 | 0.224 |
+| Run 2 — grid corrected to `z_exit` in {0.25, 0.5, 1.0} | `e2.5/x1/f126/--` | 0.610 | 0.416 ± 0.817 | 0.51 | 0.696 | 0.121 |
+<<RUN3_ROW>>
 
-The grid was then changed to `z_exit` in {0.25, 0.5, 1.0} — same 36 combinations, every one with
-a working exit — and everything below is that second run. The change was made because the arm
-was broken, not because its number was disliked; the honest cost is still that the holdout has
-now informed one decision, and a strict reading should treat the second run's significance as
-marginally overstated. It does not change any conclusion below, because nothing below is
-significant at 95% anyway.
+**Run 1 -> Run 2 (the grid).** The first committed grid used `z_exit` in {0.0, 0.5, 1.0}. The
+exit rule is the band `|z| <= z_exit`, so the `z_exit = 0.0` arm fires only when the z-score is
+exactly zero — never, on float data. Those twelve configurations therefore had **no take-profit
+and no re-arming after a stop**, and one of them won the dev selection with **zero of its 155
+trades exiting at the mean**. That is a degenerate parameter, not a strategy, and it was found by
+counting exit reasons on the DEV ledger — not by looking at the holdout. The grid was corrected
+to {0.25, 0.5, 1.0}: same 36 combinations, every one with a working exit.
+
+**Run 2 -> Run 3 (the engine).** An adversarial review found that `trade_from` masked the HELD
+exposure rather than the DECIDED one, so the bar a block opened on could inherit a position
+decided on the last bar of the formation window — before that pair had been selected. 4 of the
+20 blocks did exactly that. The mask now lands one bar earlier (`backtest.py`), and the trade
+ledger additionally labels the ~40% of exits caused by the Kelly size floor rather than leaving
+them blank. Both are code-invariant fixes, driven by a violated documented claim rather than by
+a number; the holdout was nonetheless recomputed, which is a third look at it.
+
+**Why the sequence is not outcome-driven: look at the direction.** The grid fix took the holdout
+Sharpe from **1.216 down to 0.416** — a change made to flatter the holdout does not cost you
+eight tenths of a Sharpe. The engine fix then moved it by well under a tenth. That is the
+strongest defence available here and it belongs next to the number, not in a project log.
+
+**So every holdout figure below is a REPEATED look, and is labelled that way rather than "run
+once".** The distinction is small in effect and total in kind: the protocol's whole claim is that
+the holdout was never used to choose anything, and it has now informed one grid decision. A
+strict reading should treat its significance as marginally overstated. It changes no conclusion,
+because nothing below is significant at 95% anyway.
 
 """
 
@@ -239,7 +280,7 @@ def plot_equity(
     )
     ax.text(
         boundary, lo + 0.06 * (hi - lo),
-        f"  holdout — frozen, run once\n  Sharpe {holdout_summary.sharpe:.2f}"
+        f"  holdout — frozen, repeated look (see protocol note)\n  Sharpe {holdout_summary.sharpe:.2f}"
         f" ± {holdout_summary.sharpe_se:.2f}  (t = {holdout_summary.sharpe_t_stat:.2f})",
         color=INK, fontsize=9, va="bottom", fontweight="bold",
     )
@@ -299,6 +340,13 @@ def write_report(
         f"{annualised_sharpe(r.net_returns):.3f} | {len(r.trades)} |"
         for i, (label, r) in enumerate(ranked, start=1)
     )
+    protocol_note = PROTOCOL_NOTE.replace(
+        RUN3_ROW,
+        f"| **Run 3 — engine corrected (this report)** | `{best.label}` | "
+        f"**{dev_summary.sharpe:.3f}** | **{holdout_summary.sharpe:.3f} ± "
+        f"{holdout_summary.sharpe_se:.3f}** | **{holdout_summary.sharpe_t_stat:.2f}** | "
+        f"**{holdout_psr:.3f}** | **{dsr_raw.deflated_sharpe:.3f}** |",
+    )
     lines = f"""# Results — walk-forward pairs strategy
 
 *Generated by `uv run python -m stat_arb.run` in {elapsed:.0f}s. Every number below comes out of
@@ -309,17 +357,17 @@ that command; nothing here is typed in by hand.*
 **Universe is survivorship-biased by construction** — a fixed list of names that survived to
 2026 — so every figure below is an upper bound. See `universe.py`.
 
-{PROTOCOL_NOTE}## Protocol
+{protocol_note}## Protocol
 
 | | |
 |---|---|
 | Evaluated window | {dev_start.date()} to {hold_end.date()} ({split.dev_steps + split.holdout_steps} blocks of {spec.test_window} bars) |
 | **Dev** (config chosen here) | {dev_start.date()} to {index[split.holdout_start_pos - 1].date()} — {split.dev_steps} blocks, {dev_summary.n_obs} bars |
-| **Holdout** (frozen, run once) | {hold_start.date()} to {hold_end.date()} — {split.holdout_steps} blocks, {holdout_summary.n_obs} bars |
+| **Holdout** (frozen, **repeated look** — see the protocol note above) | {hold_start.date()} to {hold_end.date()} — {split.holdout_steps} blocks, {holdout_summary.n_obs} bars |
 | Configurations tried | **{len(grid_results)}** (3 z_entry x 3 z_exit x 2 formation x 2 half-life filter) |
 | Selection rule | highest **net** dev Sharpe; ties impossible, all 36 distinct |
 | Pair selection | Engle-Granger, within-sector candidates, re-run every block on the preceding formation window |
-| Costs | 0.5 bp commission + 2.0 bp half-spread per side per leg = 10 bps per completed pair round trip |
+| Costs | {COSTS.commission_bps} bp commission + {COSTS.half_spread_bps} bp half-spread per side per leg = {COSTS.per_side_bps} bps/side, and **{COSTS.pair_round_trip_bps:g} bps per completed pair round trip** (legs are normalised to \\|w_y\\|+\\|w_x\\|=1, so a round trip moves 2 units of gross, not 4) |
 | Sizing | quarter Kelly, capped at 1.0x gross per pair; equal-risk across pairs |
 | Bars dropped | {dropped} (the sample tail does not fill a whole block) |
 
@@ -331,7 +379,7 @@ z_stop {best.z_stop}, formation {best.formation} bars, half-life filter
 
 {SUMMARY_HEADER}
 {_summary_rows("Dev (best of 36)", dev_summary)}
-{_summary_rows("**Holdout (frozen)**", holdout_summary)}
+{_summary_rows("**Holdout (frozen, repeated look)**", holdout_summary)}
 
 Sharpe is on excess returns by construction: a self-financing long-short book's P&L is already
 net of cash, so no T-bill subtraction (see `backtest.py`). "Lo s.e." is Lo (2002),
@@ -341,7 +389,7 @@ se(S) = sqrt((1 + S^2/2)/T).
 
 Applied to the **dev** figure, because dev is where the best-of-36 selection happened.
 
-| | Raw grid | Clustered |
+| | **Raw grid (headline)** | Clustered (sensitivity) |
 |---|---:|---:|
 | Trial count N | {dsr_raw.n_trials:.0f} | {dsr_eff.n_trials:.2f} |
 | Std of the 36 trial Sharpes | {dsr_raw.trial_sharpe_std_ann:.3f} | {dsr_eff.trial_sharpe_std_ann:.3f} |
@@ -352,11 +400,19 @@ Applied to the **dev** figure, because dev is where the best-of-36 selection hap
 | **Deflated Sharpe — P(true Sharpe > 0)** | **{dsr_raw.deflated_sharpe:.3f}** | **{dsr_eff.deflated_sharpe:.3f}** |
 | Survives at 95%? | {"YES" if dsr_raw.survives else "**NO**"} | {"YES" if dsr_eff.survives else "**NO**"} |
 
-The raw-N column is the conservative bound; the clustered column uses
-`metrics.effective_trial_count` = **{n_eff:.2f}**, the participation ratio of the eigenvalues of
-the 36 trial return series' correlation matrix. A 36-point grid over the same pairs is nowhere
-near 36 independent bets, so raw N over-deflates — but neither column is flattering here, and
-the honest reading is the one both agree on.
+**The raw-N column is the headline, and the clustered column double-counts the correlation
+adjustment.** The clustered column uses `metrics.effective_trial_count` = **{n_eff:.2f}**, the
+participation ratio of the eigenvalues of the 36 trial return series' correlation matrix. A
+36-point grid over the same pairs is nowhere near 36 independent bets — but that shrinkage is
+ALREADY in the number: SR\\* = sigma_SR x f(N), and sigma_SR is the sample std of the 36 realised
+trial Sharpes, which collapses on its own when trials are correlated (36 identical strategies
+give sigma_SR = 0). Shrinking N as well applies the same correction twice, and both times it
+lowers the null benchmark — which is exactly why SR\\* halves from {dsr_raw.expected_max_sharpe_ann:.3f}
+to {dsr_eff.expected_max_sharpe_ann:.3f} and the deflated Sharpe rises from
+{dsr_raw.deflated_sharpe:.3f} to {dsr_eff.deflated_sharpe:.3f}. Raw N is what Bailey & Lopez de
+Prado specify; the clustered figure is an anti-conservative sensitivity, printed so the reader
+can see how much of the conclusion rests on the trial count. Neither clears 95%, which is the
+saving grace and not an argument for either.
 
 **Holdout PSR (N = 1, no deflation): {holdout_psr:.3f}** — the probability the frozen
 configuration's true Sharpe is above zero, given {holdout_summary.n_obs} observations and the
@@ -389,6 +445,14 @@ Label format: `e<z_entry>/x<z_exit>/f<formation>/<hl = half-life filter on, -- =
 4. **Sample length.** The holdout is {holdout_summary.n_obs} bars. At any plausible Sharpe, the
    Lo standard error over that span is large enough that the interval, not the point, is the
    result — which is why it is printed next to it.
+5. **N = {len(grid_results)} counts the grid, not every choice.** `EVAL_START` ({EVAL_START}),
+   `DEV_FRACTION`, the block length, the warm-up, `max_pairs`, `alpha`, `max_half_life`,
+   `z_stop`, the Kelly fraction/cap and the vol window are all fixed before the sweep and held
+   constant across it — which stops them becoming 36 more trials, but does not make them laws.
+   `EVAL_START` in particular discards ~20% of the evaluable sample: the data supports starting
+   at 2020-07-02 (burn-in is 378 bars). The excluded year is the post-COVID snap-back, the most
+   mean-reversion-friendly stretch in the sample, so excluding it is conservative — by
+   judgement, not by necessity. See the comment on `EVAL_START` in `run.py`.
 """
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(lines)
@@ -418,7 +482,7 @@ def main() -> None:
 
     # The one holdout run. Everything above this line is allowed to look at dev; nothing below
     # it is allowed to change anything.
-    print("holdout: one run, no tuning after this point", flush=True)
+    print("holdout: one run, no tuning after this point (see the protocol note — repeated look)", flush=True)
     holdout = walk_forward(
         prices,
         best,
@@ -426,6 +490,7 @@ def main() -> None:
         n_steps=split.holdout_steps,
         spec=spec,
         scanner=scanner,
+        costs=COSTS,
     )
 
     dev_summary = summarise(dev.net_returns, turnover=dev.turnover, trades=dev.trades)

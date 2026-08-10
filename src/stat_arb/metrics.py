@@ -34,11 +34,18 @@ how non-normal the returns are (`g3` = skew, `g4` = kurtosis, non-excess, normal
 
 ## Interview traps this module is built to survive
 
-  * **N is not the size of your grid.** A 36-combination grid on overlapping parameters is not
-    36 independent bets — the trial return series are ~0.9 correlated, so the expected maximum
-    under the null is far below the independent-N figure and using raw N OVER-deflates.
-    `effective_trial_count` estimates the independent count from the eigenvalues of the trial
-    correlation matrix; both figures are reported, raw N labelled as the conservative bound.
+  * **The clustered trial count double-counts the correlation, and the paper's N is the one to
+    quote.** The tempting argument is that a 36-combination grid on overlapping parameters is
+    not 36 independent bets, so N should be shrunk. It is already shrunk. `SR* = sigma_SR *
+    f(N)`, and `sigma_SR` here is the SAMPLE standard deviation of the 36 realised trial
+    Sharpes — a statistic that collapses on its own when the trials are correlated (36 identical
+    strategies give sigma_SR = 0, pinned in the tests). Replacing N with `effective_trial_count`
+    applies the same correction a second time, and both applications push the null benchmark
+    DOWN: on this project SR* halves (1.224 -> 0.597) and the DSR quadruples (0.121 -> 0.510).
+    So raw N is what Bailey & Lopez de Prado specify and what the headline uses; the clustered
+    column is a heuristic that is ANTI-conservative by an unquantified amount, and it is
+    reported as a sensitivity rather than as the more accurate figure. "Why did you deflate by
+    3.97 when the paper says N?" has an answer, and the answer is not "because it is better".
   * **N is also not honest if you only count the final grid.** Every configuration ever tried
     over the project's life counts, including the ones abandoned before the grid was written
     down. The grid here is the only tuning that happened, by construction — the walk-forward is
@@ -308,18 +315,28 @@ def effective_trial_count(trial_returns: pd.DataFrame) -> float:
     """Independent-ish trial count from the correlation structure of the trial return series.
 
     A parameter grid is not a set of independent bets: z_entry 1.5 and z_entry 2.0 over the same
-    pairs produce ~0.9-correlated P&L. Using the raw grid size as N therefore OVER-deflates —
-    it charges you for 36 coin flips when you effectively made three.
-
-    The estimate is the participation ratio of the eigenvalues of the trial correlation matrix,
+    pairs produce ~0.9-correlated P&L. The estimate is the participation ratio of the eigenvalues
+    of the trial correlation matrix,
 
         N_eff = (sum lambda)^2 / sum(lambda^2) = N^2 / sum(lambda^2)
 
     (the trace of a correlation matrix is N), which is 1 when every trial is the same strategy
-    and N when they are mutually uncorrelated. It is a heuristic, not a theorem — it is reported
-    alongside the raw N rather than instead of it, and the raw-N deflation is the conservative
-    bound. Columns that are constant (a configuration that never traded) carry no information
-    and are dropped rather than allowed to produce a nan correlation.
+    and N when they are mutually uncorrelated.
+
+    ## Read this before passing the result to `deflated_sharpe_ratio(n_trials=...)`
+
+    Doing so applies the correlation correction TWICE, in the flattering direction. `SR* =
+    sigma_SR * f(N)`, and `sigma_SR` is estimated as the sample std of the realised trial
+    Sharpes — which already collapses when the trials are correlated (identical trials give
+    sigma_SR = 0, and hence SR* = 0, with no help from N). Shrinking N on top of an
+    already-shrunken sigma_SR lowers the null benchmark a second time for the same reason.
+
+    That makes this an ANTI-conservative sensitivity, not an improvement on the paper's N. It is
+    computed and reported because the clustering is real and a reader should see how much of the
+    conclusion rests on the trial count — but the headline deflation uses the raw grid size,
+    which is what Bailey & Lopez de Prado (2014) specify. Columns that are constant (a
+    configuration that never traded) carry no information and are dropped rather than allowed to
+    produce a nan correlation.
     """
     df = trial_returns.dropna(how="all")
     usable = df.loc[:, df.std(ddof=1) > 0]
