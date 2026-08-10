@@ -1,7 +1,7 @@
 [project]
 name = "stat-arb"
 version = "0.1.0"
-description = "Research-grade, reproducible S&P 500 pairs-trading backtest (Engle-Granger cointegration, walk-forward, HMM regime, deflated Sharpe)."
+description = "Research-grade, reproducible US large-cap pairs-trading backtest (Engle-Granger cointegration, walk-forward, deflated Sharpe)."
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
@@ -9,10 +9,10 @@ dependencies = [
     "pandas>=2.2",
     "statsmodels>=0.14",
     "scipy>=1.13",
-    "hmmlearn>=0.3.2",
     "matplotlib>=3.9",
     "yfinance>=0.2.40",
     "requests>=2.32",
+    "pyarrow>=17.0",
 ]
 
 [dependency-groups]
@@ -27,7 +27,11 @@ target-version = "py312"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-q"
+# The default suite is hermetic: no network, ever. The one downloading test is marked
+# `network` and deselected here; run it deliberately with `uv run pytest -m network`
+# (a command-line -m overrides this one).
+addopts = "-q -m 'not network'"
+markers = ["network: hits the live data source; opt-in, not part of the green-suite contract"]
 
 [tool.uv]
 package = true
