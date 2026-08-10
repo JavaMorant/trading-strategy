@@ -1,5 +1,5 @@
 {
-  "created_utc": "2026-08-10T22:08:10Z",
+  "created_utc": "2026-08-10T23:49:52Z",
   "source": "yfinance (auto_adjust=True: split- and dividend-adjusted close)",
   "requested_start": "2019-01-01",
   "requested_end_inclusive": "2026-07-31",
@@ -67,6 +67,6 @@
     "XOM"
   ],
   "cache_file": "prices.parquet",
-  "sha256": "d9b3656def5bede779c802dedeecc413055f60bc112077d4d91d103c366e9a28",
+  "sha256": "06e853473606524fe49c1b99ea005570a5a2b4450963ef740ea924ad253d02cc",
   "caveat": "Survivorship-biased fixed universe (see universe.py). Adjusted closes are retroactively revised by the source on every dividend, so a later re-download will not reproduce this file \u2014 that is what the SHA pins."
 }

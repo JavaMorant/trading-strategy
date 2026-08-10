@@ -4,7 +4,7 @@
 that command; nothing here is typed in by hand.*
 
 **Data.** 1905 bars x 57 tickers, 2019-01-02 to
-2026-07-31, adjusted closes pinned at sha256 `d9b3656def5bede7...`.
+2026-07-31, adjusted closes pinned at sha256 `06e853473606524f...`.
 **Universe is survivorship-biased by construction** — a fixed list of names that survived to
 2026 — so every figure below is an upper bound. See `universe.py`.
 
