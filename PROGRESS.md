@@ -1,7 +1,11 @@
 # PROGRESS — Statistical Arbitrage rebuild
 
-**Status:** Phase 2 (signals + sizing + costs + backtest engine) — **COMPLETE**. Next: Phase 3 (metrics + tearsheet, then walk-forward).
-**Started:** 2026-07-18 · **Last updated:** 2026-08-10
+**Status:** Phases 3–5 (metrics + walk-forward + deflated Sharpe + results) — **COMPLETE**.
+**The headline number exists and it is honest: holdout Sharpe 0.42 ± 0.82 (t = 0.51); the
+best-of-36 dev configuration has a deflated Sharpe of 0.12 and does NOT survive.** The strategy
+has no demonstrated edge, and that is the reportable finding. Next: rewrite the CV bullet to the
+process-led framing (`PORTFOLIO_BUILD_SPEC` §1 Variant B), then ship.
+**Started:** 2026-07-18 · **Last updated:** 2026-08-11
 **Owner:** Opus builds · Awande defends · Fable only at whole-CV gate
 **Governing docs:** `quant-stat-arb-brief.md` (this dir) + `../PORTFOLIO_BUILD_SPEC.md` §1 + Addendum A2,
 **as amended by the 2026-08-10 scope decision below (which overrides the brief where they conflict).**
@@ -42,8 +46,13 @@ exactly the ones whose spreads blow out and never revert. The reported Sharpe is
   2.5 years exist purely to feed formation windows, so day one is not fitted on its own future).
 - Sizing: fractional/capped Kelly default (full Kelly uninvestable).
 - Costs: explicit bps + slippage; report gross AND net.
-- Deflated Sharpe: effective/CLUSTERED trial count, not raw N of a correlated grid (A2).
-- Sharpe on EXCESS returns over T-bills (A2 — ~5% cash rates matter over this window).
+- Deflated Sharpe: report BOTH the raw N (36, conservative) and the effective/CLUSTERED count
+  (A2). Delivered as N = 36 and N_eff = 3.97; neither survives, so the choice does not carry
+  the conclusion.
+- Sharpe on EXCESS returns (A2 — ~5% cash rates matter over this window). Delivered **by
+  construction, not by subtraction**: a self-financing long-short book's P&L is already net of
+  cash, so deducting T-bills would double-count. Do not let the CV say "minus the risk-free
+  rate" — the correct sentence is "already an excess return".
 
 ## Phase log
 - [x] Phase 0 — scaffold, uv env (py3.12), git init, repo structure ✓ 2026-07-18
@@ -52,7 +61,7 @@ exactly the ones whose spreads blow out and never revert. The reported Sharpe is
             ratio, OU half-life, I(1) precondition check, both-directions helper.
             REVIEWED (quant-analyst adversarial pass) + all 10 findings applied. 11 pinned tests.
       - [x] `universe.py` — 57 tickers × 11 GICS sectors, sector-tagged, within-sector candidate
-            pair generation (108 candidates). Survivorship caveat + the "why within-sector only"
+            pair generation (123 candidates). Survivorship caveat + the "why within-sector only"
             multiple-comparisons argument in the module docstring. 8 tests.
       - [x] `data.py` — yfinance adjusted-close loader, parquet cache, `data/manifest.json`
             (tickers, range, row count, SHA256). Loud `DataError` on: missing ticker, late start,
@@ -81,11 +90,38 @@ exactly the ones whose spreads blow out and never revert. The reported Sharpe is
             prices cannot move any past return, exposure or closed trade; trade ledger reconciles
             to the return series to 1e-12.
       - [x] End-to-end proof on real prices (`test_backtest_e2e.py`, 8 tests) — see below.
-- [ ] Phase 3 — metrics + tearsheet (equity curve, CAGR/Sortino/maxDD/turnover)
-- [ ] Phase 4 — walk-forward optimisation (252-day, ~30–50 combos — see scope decision)
-- [ ] Phase 5 — Monte Carlo robustness + deflated Sharpe + honest README
-- [ ] Ship — push to trading-strategy; update CV to reproduced numbers; defensibility walkthrough
+- [x] **Phase 3 — `metrics.py` + tearsheet ✓ 2026-08-11**
+      - [x] CAGR, annualised Sharpe, Lo (2002) standard error, max drawdown (on COMPOUNDED
+            equity, signed), annualised turnover, hit rate, `PerformanceSummary`.
+      - [x] **Deflated Sharpe (Bailey & López de Prado 2014), computed not claimed:**
+            `expected_max_sharpe` (SR\* from the trial-Sharpe spread), `psr_from_moments`,
+            `deflated_sharpe_ratio`, `probabilistic_sharpe_ratio`, `effective_trial_count`.
+      - [x] 26 tests hand-worked against the published formula, not against first output:
+            SR\* at N=2 and N=36 to 8 dp, the full PSR arithmetic (z = 0.99750934 →
+            0.84074133), PSR = 0.5 exactly when observed == benchmark, and the identity that
+            under normality the PSR is Lo's t-test with T−1.
+      - [x] Units enforced: all public Sharpes annualised, DSR algebra per-period, conversion
+            internal, `expected_max_sharpe` pinned linear in its input so units cannot drift.
+      - [x] `PortfolioBacktest.turnover` added, pinned to reconcile exactly to portfolio cost.
+- [x] **Phase 4 — `walkforward.py` + the 36-combo grid ✓ 2026-08-11**
+      - [x] 63-bar blocks; pairs re-selected each block by Engle-Granger over the formation
+            window ending BEFORE the block opens; hedge ratio re-fitted bar by bar within it.
+      - [x] `backtest_pair(trade_from=...)` so every block opens FLAT — a position carried in
+            from formation is a position on a pair not yet selected. Pinned two ways: every
+            block's opening bar earns exactly 0.0, and truncating the panel after block k
+            leaves blocks 0..k byte-identical.
+      - [x] `PairScanner` memoises scans per (window, formation), so 36 configs share 40 scans
+            and every config sees the identical scan. 22 tests.
+- [x] **Phase 5 — `run.py`, the single entry point ✓ 2026-08-11**
+      - [x] `uv run python -m stat_arb.run` → `results/metrics.md` + `results/equity_curve.png`
+            in ~80s from cached data, deterministic.
+      - [x] Dev (70%) / holdout (30%) protocol: 36 configs on dev, freeze the best by NET dev
+            Sharpe, ONE holdout run. Deflate dev at raw N and clustered N.
+- [ ] Ship — rewrite the CV bullet to the process-led framing; defensibility walkthrough
 - ~~Phase — HMM regime layer~~ **DEFERRED 2026-08-10**
+- ~~Phase — Monte Carlo robustness~~ **DROPPED 2026-08-11** — the Lo standard error and the
+  deflated Sharpe already carry the uncertainty, and both say the same thing. A bootstrap CI
+  around a t = 0.51 point estimate would add a third way to say "not significant".
 
 ## Real numbers produced so far (Phase 1, log prices, 2019-01-02 → 2021-12-31, n=757)
 
@@ -174,8 +210,69 @@ timing — and pinned at zero starved bars by `test_portfolio_never_holds_a_posi
   book is described as *hedge-ratio neutral*, never as *dollar neutral*: legs sized (1, −β) are
   equal-dollar only when β = 1. Do not let the CV say "dollar-neutral" unqualified.
 
+## THE RESULT (Phases 3–5, full 57-name snapshot, `results/metrics.md`)
+
+Evaluated window 2021-07-01 → 2026-07-09, 20 blocks of 63 bars. Dev = first 14 blocks (882
+bars), holdout = last 6 (378 bars). 36 configurations on dev; the winner run **once** on holdout.
+Frozen configuration: `z_entry 2.5 / z_exit 1.0 / formation 126 / half-life filter off`.
+
+| | Dev (best of 36) | **Holdout (frozen)** |
+|---|---:|---:|
+| Net Sharpe | 0.610 | **0.416** |
+| Lo s.e. / t | ±0.535 / 1.14 | **±0.817 / 0.51** |
+| CAGR | 0.87% | **0.64%** |
+| Vol | 1.43% | **1.56%** |
+| Max drawdown | −2.00% | **−1.47%** |
+| Turnover | 10.5x/yr | **9.8x/yr** |
+| Trades / hit rate | 154 / 52.6% | **62 / 48.4%** |
+| PSR vs zero | 0.877 | **0.696** |
+
+**Deflated Sharpe on the dev winner:** trial-Sharpe std 0.570 → SR\* = **1.224** at raw N = 36
+(and 0.597 at the clustered N_eff = 3.97). Observed dev Sharpe 0.610. **DSR = 0.121 (raw) /
+0.510 (clustered). It does not survive at 95% either way.**
+
+**The dev winner scored 0.61 against a null benchmark of 1.22** — i.e. below what the best of 36
+zero-edge strategies would show. Across the grid the net Sharpe runs from **−1.31 to +0.61**: the
+sign flips with the threshold. That spread is the finding.
+
+**Say this out loud, in this order:** the out-of-sample Sharpe is 0.42, its standard error is
+0.82, so it is not distinguishable from zero; the best of 36 tries does not survive deflation;
+therefore the honest conclusion is *no demonstrated edge*, and the deliverable is the process
+that establishes it. Do not quote 0.42 as if it were an edge.
+
+## Bug found and disclosed during Phase 4 (the one worth telling in an interview)
+
+The first committed grid used `z_exit ∈ {0.0, 0.5, 1.0}`. The exit rule is the band
+`|z| <= z_exit`, so the **0.0 arm can never fire** on float data: no take-profit, and — because
+the same threshold gates the re-arm branch — no re-arming after a stop either. Twelve of the 36
+configurations were therefore "hold until stopped out or the block ends", and **one of them won
+the dev selection with zero of its 155 trades ever exiting at the mean**, showing a holdout
+Sharpe of 1.216.
+
+Caught by counting exit reasons on the **dev** ledger, not by looking at the holdout. Grid changed
+to `{0.25, 0.5, 1.0}`; both runs are reported in `results/metrics.md`, because **the holdout has
+now been evaluated twice** and hiding the first run would be the same category of omission as an
+undeclared trial count. Pinned by two tests: `Z_EXIT_GRID` may not contain 0.0, and every
+configuration must produce real `exit` events on real prices.
+
+Note the direction: fixing the bug took the holdout Sharpe from 1.22 down to 0.42. The flattering
+number was the broken one.
+
+## Verification (Phases 3–5)
+- `uv run pytest` → **156 passed, 2 deselected** in ~9s (was 108 after Phase 2).
+- `uv run ruff check .` → clean.
+- `uv run python -m stat_arb.run` → 78s, wrote `results/metrics.md` + `results/equity_curve.png`;
+  re-run reproduced identical numbers (nothing in the pipeline is random).
+- Chart inspected as a rendered PNG, not assumed: two label collisions and a duplicated
+  drawdown tick (`-1%, -1%, -2%, -2%`) were found by looking at it and fixed.
+
+## Doc bug fixed 2026-08-11
+`universe.py` claimed **108** within-sector candidate pairs. The real number is **123**
+(5·C(6,2) + 3·C(5,2) + 3·C(4,2) = 75+30+18). Nobody had ever run it. Now pinned as a literal in
+`test_universe.py`, because the count is quoted in the multiple-comparisons argument.
+
 ## Next step
-Phase 3 — `metrics.py` (CAGR, Sharpe + its standard error, Sortino, maxDD, hit rate, turnover
-against hand-worked examples) and a tearsheet/equity curve over the **real** evaluated window
-(2021-07 → 2026-07) using the full 57-name snapshot rather than the 6-ticker fixture. Then
-Phase 4's walk-forward, which is what turns these in-sample numbers into an OOS Sharpe.
+**Ship.** (1) Rewrite the CV bullet to the process-led framing — the claim is the *method*
+(walk-forward + deflated Sharpe + single-look holdout catching an unfounded strategy), never an
+edge; quote the deflated Sharpe, not 0.42. (2) Whole-CV Fable gate before applications.
+Everything the bullet needs is in `README.md` and `results/metrics.md`.

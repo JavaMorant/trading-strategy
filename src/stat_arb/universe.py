@@ -34,8 +34,12 @@ enough unrelated pairs will find "cointegrated" pairs by chance — that is what
 An economic prior (same sector => shared demand, input costs, regulatory and rate exposure)
 is what makes a statistical rejection mean something rather than being one of N multiple
 comparisons. It also shrinks the search: 57 names is C(57,2) = 1596 unordered pairs
-unrestricted, versus 108 within-sector. Fewer tests, fewer false positives to correct for,
+unrestricted, versus **123** within-sector. Fewer tests, fewer false positives to correct for,
 and a story for every pair that survives.
+
+(That 123 is pinned by `test_universe.py` rather than trusted to a docstring: this line said
+108 until it was checked against the code, which is the failure mode the whole repo is about.
+The count is sum over sectors of C(n_s, 2) = 5*C(6,2) + 3*C(5,2) + 3*C(4,2) = 75 + 30 + 18.)
 
 Sector labels are the standard GICS sectors, assigned by hand and pinned here. They are used
 only to partition the candidate set — nothing downstream depends on them being current.

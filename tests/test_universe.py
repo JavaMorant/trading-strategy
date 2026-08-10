@@ -46,6 +46,10 @@ def test_candidate_pairs_are_within_sector_only():
     assert len(set(pairs)) == len(pairs), "duplicate candidate pair"
     expected = sum(len(list(combinations(g, 2))) for g in SECTORS.values())
     assert len(pairs) == expected
+    # Pinned as a literal as well as a formula. The module docstring claimed 108 for weeks —
+    # a number nobody had run — and the search size is quoted in the README and in the
+    # multiple-comparisons argument, so it has to be the real one.
+    assert len(pairs) == 123, "the documented candidate count moved; update universe.py + README"
 
 
 def test_named_pairs_present_and_cross_sector_absent():
