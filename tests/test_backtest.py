@@ -304,6 +304,19 @@ def test_portfolio_costs_strictly_reduce_the_book(prices):
     )
 
 
+def test_portfolio_turnover_reconciles_exactly_to_the_portfolio_cost(prices):
+    """Turnover and cost are the same quantity times a constant, and the weighting must not
+    break that. A reported turnover figure that does not reproduce the reported cost figure is
+    one of the two that is wrong, and there is no way to tell which from the outside."""
+    model = CostModel()
+    pf = backtest_portfolio(prices, PAIRS, window=252, costs=model)
+    pd.testing.assert_series_equal(
+        pf.costs, pf.turnover * (model.per_side_bps / 1e4), check_names=False
+    )
+    assert (pf.turnover >= 0).all(), "turnover is gross notional; it cannot be negative"
+    assert pf.turnover.sum() > 0
+
+
 def test_portfolio_diversifies_rather_than_just_averaging(prices):
     """Sanity that combining pairs is doing something: the portfolio's volatility must be below
     the average of its constituents' (imperfect correlation), or the equal-risk layer is inert.

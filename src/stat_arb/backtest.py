@@ -126,6 +126,7 @@ class PortfolioBacktest:
     gross_returns: pd.Series
     net_returns: pd.Series
     costs: pd.Series
+    turnover: pd.Series  # weighted gross notional traded per bar, in units of capital
     weights: pd.DataFrame
     pairs: dict[str, PairBacktest] = field(default_factory=dict)
     trades: pd.DataFrame = field(default_factory=lambda: pd.DataFrame(columns=TRADE_COLUMNS))
@@ -353,6 +354,7 @@ def backtest_portfolio(
     gross = pd.DataFrame({k: v.gross_returns for k, v in results.items()})
     net = pd.DataFrame({k: v.net_returns for k, v in results.items()})
     cost = pd.DataFrame({k: v.costs for k, v in results.items()})
+    turn = pd.DataFrame({k: v.turnover for k, v in results.items()})
     risk = pd.DataFrame({k: v.spread_returns for k, v in results.items()})
     weights = inverse_vol_weights(risk, vol_window=vol_window, min_periods=vol_min_periods)
 
@@ -366,6 +368,10 @@ def backtest_portfolio(
         gross_returns=(weights * gross).sum(axis=1).rename("gross"),
         net_returns=(weights * net).sum(axis=1).rename("net"),
         costs=(weights * cost).sum(axis=1).rename("cost"),
+        # Weighted the same way as everything else, so `costs == turnover * per_side_bps/1e4`
+        # survives aggregation exactly — pinned as a test, because a turnover figure that does
+        # not reconcile to the cost figure is a turnover figure nobody should quote.
+        turnover=(weights * turn).sum(axis=1).rename("turnover"),
         weights=weights,
         pairs=results,
         trades=ledger.reset_index(drop=True),
