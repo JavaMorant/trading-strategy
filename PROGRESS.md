@@ -79,8 +79,10 @@ exactly the ones whose spreads blow out and never revert. The reported Sharpe is
             Stops **disarm** the pair until the spread returns inside `z_exit` — without that,
             a "stop" re-enters every bar all the way down. 16 tests.
       - [x] `costs.py` — commission + half-spread bps, charged per leg on every position change.
-            2.5 bps/side → **10 bps per completed pair round trip**. Impact, borrow/financing and
-            fill uncertainty are documented exclusions *with magnitudes*. 5 tests.
+            2.5 bps/side → **5 bps per completed pair round trip** per unit of gross notional
+            (corrected 2026-08-11 — see below; it was wrongly stated as 10). Impact,
+            borrow/financing and fill uncertainty are documented exclusions *with magnitudes*.
+            6 tests.
       - [x] `sizing.py` — fractional, capped Kelly (f\* = μ/σ²) from a trailing formation window,
             floored at 0 (negative edge ⇒ don't trade, never trade inverted). 11 tests.
       - [x] `backtest.py` — vectorised daily MTM, hedge-ratio-neutral legs, equal-risk portfolio,
@@ -259,12 +261,33 @@ Note the direction: fixing the bug took the holdout Sharpe from 1.22 down to 0.4
 number was the broken one.
 
 ## Verification (Phases 3–5)
-- `uv run pytest` → **156 passed, 2 deselected** in ~9s (was 108 after Phase 2).
+- `uv run pytest` → **159 passed, 2 deselected** in ~9s (was 108 after Phase 2, 156 pre-review).
 - `uv run ruff check .` → clean.
-- `uv run python -m stat_arb.run` → 78s, wrote `results/metrics.md` + `results/equity_curve.png`;
+- `uv run python -m stat_arb.run` → 69s, wrote `results/metrics.md` + `results/equity_curve.png`;
   re-run reproduced identical numbers (nothing in the pipeline is random).
 - Chart inspected as a rendered PNG, not assumed: two label collisions and a duplicated
   drawdown tick (`-1%, -1%, -2%, -2%`) were found by looking at it and fixed.
+
+## Adversarial review round 2 — 6 findings, all fixed 2026-08-11
+
+An external review of the whole branch found six defects. All six are fixed; two moved real
+numbers, so `results/` and the README were regenerated and the holdout is now on its **third**
+computation (disclosed in the report's protocol note, which now tabulates all three looks).
+
+| # | File | Defect | Fix |
+|---|---|---|---|
+| 1 | `costs.py` | `pair_round_trip_bps` returned `4 × per_side` = **10 bps** and the docstring, README, report, PROGRESS and a pinned test all repeated it. Wrong by 2×: legs are normalised to \|w_y\|+\|w_x\| = 1, so a round trip moves **2** units of gross, not 4. Measured on the engine: 2.06 units = 5.16 bps. | Property → `2 × per_side` = **5 bps**; new test reconciles it against the engine's own turnover on real prices, so the docstring cannot drift from the arithmetic again. |
+| 2 | `backtest.py` | **41% of ledger rows (63/154 dev) had `exit_event == ''`.** All were positions closed by `rolling_fractional_kelly` returning 0.0 while the signal still wanted them on. `signals.py` claimed "every trade can say why it ended"; 41% said nothing, and `''` is documented as "a quiet bar". | Ledger now labels them **`size_floor`**. Blank exit reasons are impossible and pinned as such. Hold-time stats can now be split: mean-exits hold 6 bars, size-floor exits 3 — the README's "4–5 bars is what the threshold geometry does" story was false and is corrected. |
+| 3 | `backtest.py` | **The "every block opens FLAT" invariant was false in the shipped run.** `trade_from` masked `held`, so the bar AT `trade_from` kept `decided[t0−1]` — a position decided before the pair was selected. **4 of 20 blocks** (steps 12, 13, 17, 18 — 2 of 6 holdout blocks) opened already in a position. `test_walkforward.py` asserted the invariant and passed, because the 6-ticker fixture never lands a decision on a block boundary. | One-line fix: mask `decided`, not `held`. Verified 0/20 blocks now inherit. New test at `backtest_pair` level **constructs** the case instead of hoping the fixture contains it; the weak walk-forward test now also checks opening-bar turnover and its docstring says outright that it is the weak one. |
+| 4 | `run.py` | The report disclosed "run twice" and then labelled the same number **"run once"** in the headline table, the chart annotation and two README lines. | Every label now says **"repeated look"**. The protocol note is a 3-row table of *every* evaluation with real numbers, and the strongest defence — the grid fix moved the holdout **down** 1.22 → 0.42, so it cannot have been outcome-driven — is stated next to the number instead of buried here. |
+| 5 | `metrics.py` | The clustered deflated Sharpe **double-counts the correlation adjustment**: SR\* = σ_SR × f(N), and σ_SR is the sample std of realised trial Sharpes, which already collapses when trials are correlated. Shrinking N as well lowers the null benchmark twice — SR\* halves, DSR quadruples. Docs presented N_eff = 3.97 as the *more accurate* figure. | Framing reversed everywhere: raw N is the **headline** (it is what the paper specifies), clustered is an **anti-conservative sensitivity**. The DSR algebra itself was checked and is correct — this was a docs/labelling defect, not a maths one. |
+| 6 | `run.py` | `EVAL_START` discarded ~20% of the evaluable sample on a stated reason that is **factually wrong** — burn-in is 378 bars (2020-07-02), not 629, so no configuration would have had a partial formation window. | Comment replaced with the true argument: the excluded year is the post-COVID snap-back that would most likely have *flattered* the strategy, so the exclusion is conservative **by judgement**. Registered in the report's caveats as a researcher degree of freedom sitting outside N = 36, alongside the other frozen-but-chosen knobs. |
+
+**Numbers that moved** (findings 2 and 3 touch P&L; the frozen config `e2.5/x1/f126/--` did not
+change): dev Sharpe 0.610 → **0.584**, holdout Sharpe 0.416 → **0.457** (t 0.51 → **0.56**),
+holdout max DD −1.47% → **−1.38%**, PSR 0.696 → **0.713**, DSR (raw N) 0.121 → **0.124**,
+SR\* 1.224 → **1.191**. **No conclusion changes** — nothing clears 95%, and the honest reading is
+still "no demonstrated edge".
 
 ## Doc bug fixed 2026-08-11
 `universe.py` claimed **108** within-sector candidate pairs. The real number is **123**
@@ -273,6 +296,8 @@ number was the broken one.
 
 ## Next step
 **Ship.** (1) Rewrite the CV bullet to the process-led framing — the claim is the *method*
-(walk-forward + deflated Sharpe + single-look holdout catching an unfounded strategy), never an
-edge; quote the deflated Sharpe, not 0.42. (2) Whole-CV Fable gate before applications.
-Everything the bullet needs is in `README.md` and `results/metrics.md`.
+(walk-forward + deflated Sharpe + a holdout discipline that caught three of its own bugs),
+never an edge; quote the deflated Sharpe (0.12), not 0.46. Note the bullet must NOT say
+"single-look holdout" — the holdout has been computed three times and the report says so.
+(2) Whole-CV Fable gate before applications. Everything the bullet needs is in `README.md` and
+`results/metrics.md`.
