@@ -19,9 +19,9 @@ in this repo describes a capability it does not have.
 ```bash
 uv sync                          # Python 3.12 env, pinned deps
 uv run python -m stat_arb.data   # fetch + pin the price snapshot -> data/prices.parquet + manifest.json
-uv run pytest                    # honesty invariants; hermetic, no network
+uv run pytest                    # 108 honesty invariants; hermetic, no network
 uv run pytest -m network         # opt-in: the one test that downloads
-# (full backtest entry point lands with Phase 3)
+# (tearsheet entry point over the real evaluated window lands with Phase 3)
 ```
 
 `data/manifest.json` is committed and records the tickers, date range, row count and SHA256 of
@@ -67,7 +67,12 @@ nobody can defend line by line.
 | "Half-life / holding period?" | Reported per pair from the OU fit — e.g. XOM/CVX reverts in ~12 trading days over 2019–21. See `half_life()`. |
 | "Survivorship bias?" | **Documented, not fixed.** Fixed universe of names that survived to 2026 → the backtest is optimistic. Direction stated, free fix named (`fja05680/sp500`), not applied. See `universe.py`. |
 | "How is this reproducible if the data changes?" | It isn't unless you pin it. `data/manifest.json` holds the SHA256 of the exact snapshot; `load_prices` refuses a cache that no longer matches. |
-| "What costs did you assume?" | Commission + slippage in bps — see `costs.py`. *(Phase 2)* |
+| "What costs did you assume?" | 0.5 bp commission + 2.0 bp half-spread **per side, per leg** → **10 bps per completed pair round trip**. Deliberately ~2-4x the quoted mega-cap spread, to stand in for the impact term we don't model. Excluded *by name*: market impact, short borrow (~25-50 bp/yr), leg-drift rebalancing (~25 bp/yr). See `costs.py`. |
+| "Where's the lookahead in the hedge ratio?" | There isn't one: β, α and σ are fitted on the window **ending at t-1** and applied to the price at t, so the residual is out-of-sample. Pinned against an explicit per-bar OLS loop, and by mutating prices after bar k and proving nothing before it moves. |
+| "When do you actually trade the signal?" | Next bar. z is computed at the close of t, the position is held over t+1. `lag=0` turns +6.9% into **-4.3%** on the fixture — and note the direction: a *contrarian* signal back-tests **worse** with same-bar execution, so plausible-looking numbers are no evidence the lag is right. |
+| "Is it really dollar-neutral?" | It is **hedge-ratio neutral** — legs sized (1, −β), which equals equal-dollar only when β = 1. On real XOM/CVX the residual net dollar exposure reaches ~0.6 of gross. Stated, not claimed away. |
+| "Why fractional Kelly?" | f\* = μ/σ² is linear in μ, the hardest quantity in finance to estimate: 20,000 daily observations still mis-estimate f\* by >15% (pinned test). Half Kelly keeps **75% of the growth for half the volatility**; double Kelly gives **zero** growth. At full Kelly your vol equals your Sharpe. |
+| "Is that Sharpe on excess returns?" | Yes, by construction — a self-financing long-short book's P&L is *already* an excess return over cash, so subtracting T-bills would double-count. That differs from a long-only backtest over a 5%-cash-rate window. |
 
 ## Honesty constraints (non-negotiable)
 

@@ -1,6 +1,6 @@
 # PROGRESS — Statistical Arbitrage rebuild
 
-**Status:** Phase 1 (data + universe + cointegration) — **COMPLETE**. Next: Phase 2 (signals + costs + single-pair backtest).
+**Status:** Phase 2 (signals + sizing + costs + backtest engine) — **COMPLETE**. Next: Phase 3 (metrics + tearsheet, then walk-forward).
 **Started:** 2026-07-18 · **Last updated:** 2026-08-10
 **Owner:** Opus builds · Awande defends · Fable only at whole-CV gate
 **Governing docs:** `quant-stat-arb-brief.md` (this dir) + `../PORTFOLIO_BUILD_SPEC.md` §1 + Addendum A2,
@@ -63,8 +63,25 @@ exactly the ones whose spreads blow out and never revert. The reported Sharpe is
       - [x] End-to-end proof on real prices (`test_pipeline_e2e.py`, 7 tests) — see below.
       - [x] Hermetic suite: unit tests never import yfinance and pass with `data/` absent;
             the one downloading test is `-m network`, opt-in, and also verified passing.
-- [ ] Phase 2 — signals + costs + single-pair backtest (clean equity curve)
-- [ ] Phase 3 — portfolio of pairs + metrics + tearsheet
+- [x] **Phase 2 — signals + sizing + costs + backtest engine ✓ 2026-08-10**
+      - [x] `signals.py` — rolling-window hedge ratio (β/α/σ fitted on the window **ending at
+            t-1**, applied to prices at t, so the residual is genuinely out-of-sample),
+            z-score entry/exit, hard stop, half-life-based time stop, one-bar execution lag.
+            Stops **disarm** the pair until the spread returns inside `z_exit` — without that,
+            a "stop" re-enters every bar all the way down. 16 tests.
+      - [x] `costs.py` — commission + half-spread bps, charged per leg on every position change.
+            2.5 bps/side → **10 bps per completed pair round trip**. Impact, borrow/financing and
+            fill uncertainty are documented exclusions *with magnitudes*. 5 tests.
+      - [x] `sizing.py` — fractional, capped Kelly (f\* = μ/σ²) from a trailing formation window,
+            floored at 0 (negative edge ⇒ don't trade, never trade inverted). 11 tests.
+      - [x] `backtest.py` — vectorised daily MTM, hedge-ratio-neutral legs, equal-risk portfolio,
+            returns series + trade ledger. 23 tests.
+      - [x] Pinned invariants: costs strictly reduce returns *on every bar* and monotonically
+            across a cost grid; byte-for-byte determinism, independent of pair ordering; future
+            prices cannot move any past return, exposure or closed trade; trade ledger reconciles
+            to the return series to 1e-12.
+      - [x] End-to-end proof on real prices (`test_backtest_e2e.py`, 8 tests) — see below.
+- [ ] Phase 3 — metrics + tearsheet (equity curve, CAGR/Sortino/maxDD/turnover)
 - [ ] Phase 4 — walk-forward optimisation (252-day, ~30–50 combos — see scope decision)
 - [ ] Phase 5 — Monte Carlo robustness + deflated Sharpe + honest README
 - [ ] Ship — push to trading-strategy; update CV to reproduced numbers; defensibility walkthrough
@@ -84,12 +101,49 @@ Pinned in `tests/test_pipeline_e2e.py` against the committed fixture.
 are 0.74 correlated.** That is the honest result and it is pinned deliberately: it is the
 cointegration-≠-correlation trap demonstrated on real prices instead of asserted in a docstring.
 
-## Verification (Phase 1)
-- `uv run pytest -q` → **45 passed, 2 deselected** in ~3s.
+## Real numbers produced so far (Phase 2, same fixture, z 2.0/0.5/4.0, 252-day formation)
+
+Pinned in `tests/test_backtest_e2e.py`. **NOTHING HERE IS QUOTABLE — see the caveat below.**
+
+| Book | Trades | Gross | Net | Net Sharpe | Vol | Cost |
+|---|---|---|---|---|---|---|
+| CVX~XOM | 6 | +6.86% | +6.56% | 0.683 | 4.8% | 31 bps |
+| CSX~UNP | 3 | +6.74% | +6.58% | 0.661 | 5.0% | 16 bps |
+| KO~PEP | 6 | +11.94% | +11.64% | 0.821 | 7.1% | 31 bps |
+| **Portfolio (equal-risk)** | **15** | **+9.72%** | **+9.47%** | **1.081** | **4.6%** | **24 bps** |
+
+483 live days, 2020-02-04 → 2021-12-31. Cost drag = 0.026 of Sharpe. Exits: 12 at the mean,
+2 hard stops (both Feb–Mar 2020, the COVID spread blowout), 1 open at the end. Hit rate 80%.
+
+**Why none of it is quotable, stated before anyone asks:**
+
+1. **In-sample twice over.** The pairs were selected by running the Phase 1 cointegration test
+   over this very window, and the window is the pre-backtest *formation* era. The evaluated
+   backtest (2021-07 → 2026-07) does not exist yet.
+2. **The Sharpe is not distinguishable from zero.** Lo (2002): se(S) = √((1 + S²/2)/T) → at
+   S = 1.08 over 483 observations, **se ≈ 0.72**. The honest statement is **1.08 ± 0.72, t ≈ 1.5**
+   — before any deflation for trials tried. Fifteen trades is not evidence of edge.
+3. **KO/PEP, the pair that FAILED the cointegration test, made the most money (+11.9%).** Pinned
+   deliberately. Select pairs on backtest P&L instead of on a stationarity test and this is the
+   pair you keep — it is the trap the whole method exists to avoid, caught live on real prices.
+   Its spread has no reason to persist out of sample, and the honest expectation is that it won't.
+
+## Verification (Phase 2)
+- `uv run pytest` → **108 passed, 2 deselected** in ~4.5s (was 45 after Phase 1).
 - `uv run pytest -m network` → **2 passed** (opt-in live download).
 - `uv run ruff check .` → clean.
-- Hermeticity proved by running the suite with `data/` moved away and asserting
-  `'yfinance' not in sys.modules` afterwards: 45 passed, yfinance never imported.
+- Hermeticity re-proved after Phase 2: suite run with `data/` moved away, asserting
+  `'yfinance' not in sys.modules` afterwards → 108 passed, yfinance never imported.
+
+## Bug found and fixed during Phase 2 (worth knowing, not worth burying)
+
+The first equal-risk implementation weighted pairs by the inverse volatility of their **realised
+gross P&L**. That is wrong in two directions at once: flat days deflate a quiet pair's measured
+volatility and therefore *inflate* its 1/σ weight (paying a pair for not trading), and a pair
+flat for the whole lookback has a measured vol of exactly zero, so it receives **no capital on
+the very bar it finally signals**. Caught by counting in-position-at-zero-weight bars. Fixed by
+weighting on each pair's **unit-exposure spread return** — the risk of the position, not of the
+timing — and pinned at zero starved bars by `test_portfolio_never_holds_a_position_at_zero_weight`.
 - `uv run ruff format --check` is NOT clean and never has been in this repo (`cointegration.py`
   predates and fails it too). `ruff check` is the standard here; don't reformat the reviewed file
   just to make a checker happy.
@@ -101,13 +155,27 @@ cointegration-≠-correlation trap demonstrated on real prices instead of assert
 - The file SHA256 detects a changed/corrupted local cache. It is not a portable content hash —
   a different pyarrow version can write the same numbers to different bytes. Say "re-verify",
   not "the data changed", on a mismatch.
-- Phase 2 must add the invariant this layer cannot: that a *trading decision's* hedge ratio is
-  fitted only on data up to that decision (rolling/expanding). `cointegration.py`'s no-lookahead
-  test only proves the functions don't reach past the window they are handed.
+- ~~Phase 2 must add the invariant this layer cannot: that a *trading decision's* hedge ratio is
+  fitted only on data up to that decision.~~ **DONE** — `signals.rolling_hedge` fits β/α/σ on the
+  window ending at t-1 and applies them to the price at t; pinned by
+  `test_rolling_hedge_matches_an_explicit_per_bar_ols_fit` (vs an explicit per-bar OLS loop) and
+  `test_future_prices_cannot_change_past_pnl` (mutate the panel after bar k, nothing before moves).
 - Universe selection is itself a look-ahead (knowing in 2026 which names stayed liquid). Separate
   from, and not fixed by, the in-code no-lookahead discipline. Say so before being asked.
+- **Pair selection is still a look-ahead in the current e2e numbers.** Phase 1 chose the pairs on
+  the whole fixture window. The walk-forward (Phase 4) is what fixes it: pairs must be re-selected
+  inside each training window and traded only in the test window that follows.
+- **Two costs are excluded by name, not by accident**, and both are in `costs.py`'s docstring:
+  market impact (no notion of order size vs ADV) and borrow/financing on the short leg
+  (~25–50 bps/yr GC on US mega-caps). Also excluded: the ~25 bps/yr of leg-weight drift the
+  constant-weight vectorised P&L does not charge (sized and named in `backtest.py`).
+- **The rolling hedge ratio is genuinely unstable** — pinned as a property, not smoothed away.
+  Net dollar exposure on real XOM/CVX reaches ~0.6 of gross because β wanders. This is why the
+  book is described as *hedge-ratio neutral*, never as *dollar neutral*: legs sized (1, −β) are
+  equal-dollar only when β = 1. Do not let the CV say "dollar-neutral" unqualified.
 
 ## Next step
-Phase 2 — `signals.py` (spread z-score, entry/exit/stop, parameterised) + `costs.py` (explicit
-bps commission + slippage) + a single-pair backtest on XOM/CVX with a clean equity curve, gross
-and net, and a pinned rolling-hedge-ratio no-lookahead test.
+Phase 3 — `metrics.py` (CAGR, Sharpe + its standard error, Sortino, maxDD, hit rate, turnover
+against hand-worked examples) and a tearsheet/equity curve over the **real** evaluated window
+(2021-07 → 2026-07) using the full 57-name snapshot rather than the 6-ticker fixture. Then
+Phase 4's walk-forward, which is what turns these in-sample numbers into an OOS Sharpe.
